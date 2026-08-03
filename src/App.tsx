@@ -1,6 +1,6 @@
 import React, { useState, useRef } from 'react';
 import { UploadCloud, FileDown, FileMusic, FileText, Loader2, AlertCircle, CheckCircle2, Play, RefreshCw } from 'lucide-react';
-
+import OmrWorker from './omrWorker?worker';
 export default function App() {
   const [file, setFile] = useState<File | null>(null);
   const [status, setStatus] = useState<'idle' | 'uploading' | 'processing' | 'success' | 'error'>('idle');
@@ -51,52 +51,47 @@ export default function App() {
     }
   };
 
-  const handleUpload = async () => {
+  const handleUpload = () => {
     if (!file) return;
 
     setStatus('uploading');
-    setMessage('A enviar partitura para análise...');
+    setMessage('A iniciar o motor OMR (WebAssembly) offline...');
     setXmlData(null);
 
-    const formData = new FormData();
-    formData.append('pdf', file);
-
-    try {
-      // Small artificial delay for visual feedback on fast networks
-      await new Promise(resolve => setTimeout(resolve, 500));
-      
+    // Pequeno delay para feedback visual
+    setTimeout(() => {
       setStatus('processing');
-      setMessage('A IA está a analisar notas, compassos e claves. Isto pode demorar alguns minutos dependendo do tamanho da partitura...');
+      setMessage('A iniciar módulo Wasm...');
 
-      const response = await fetch('/api/convert', {
-        method: 'POST',
-        body: formData,
-      });
+      // Inicializar Web Worker
+      const worker = new OmrWorker();
 
-      let data;
-      try {
-        const text = await response.text();
-        data = JSON.parse(text);
-      } catch (e) {
-        throw new Error('Servidor retornou uma resposta inválida. O ficheiro pode ser demasiado grande.');
-      }
-      
-      if (!response.ok) {
-        throw new Error(data.error || 'Ocorreu um erro no servidor.');
-      }
-      
-      if (!data.xml) {
-        throw new Error('Formato XML inválido recebido do servidor.');
-      }
+      worker.onmessage = (e) => {
+        const { type, message, xml } = e.data;
+        if (type === 'STATUS') {
+          setMessage(message);
+        } else if (type === 'SUCCESS') {
+          setXmlData(xml);
+          setStatus('success');
+          setMessage('Conversão concluída on-device!');
+          worker.terminate();
+        } else if (type === 'ERROR') {
+          setStatus('error');
+          setMessage(message || 'Ocorreu um erro no motor OMR.');
+          worker.terminate();
+        }
+      };
 
-      setXmlData(data.xml);
-      setStatus('success');
-      setMessage('Conversão concluída com sucesso!');
-    } catch (error: any) {
-      console.error(error);
-      setStatus('error');
-      setMessage(error.message || 'Falha ao processar o ficheiro PDF.');
-    }
+      worker.onerror = (err) => {
+        setStatus('error');
+        setMessage('Falha ao executar o Web Worker.');
+        console.error(err);
+        worker.terminate();
+      };
+
+      // Enviar o ficheiro para o worker
+      worker.postMessage({ type: 'PROCESS_PDF', payload: { file } });
+    }, 500);
   };
 
   const handleDownload = () => {
